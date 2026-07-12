@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Droid tile chrome while the Core fallback is active: same radius/fill family as
+     tile_droid.xml, but the border switches solid to dashed and brightens to ~55% alpha,
+     one of the three coordinated "faded/borrowed" cues (see UsageGaugeWidget.kt). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="14dp" />
+    <solid android:color="#149A7CF7" />
+    <stroke android:width="1dp" android:color="#8C9A7CF7" android:dashWidth="3dp" android:dashGap="2dp" />
+</shape>

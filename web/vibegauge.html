@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>VibeGauge</title>
+<style>
+  /* Dark is the default palette; the light-mode block below overrides these same
+     tokens under prefers-color-scheme so the whole page just follows the system
+     setting -- nothing else in this file references a raw color, only these vars. */
+  :root {
+    --bg: #0d0e11; --surface: #16181c; --hair: rgba(255,255,255,.10);
+    --track: rgba(255,255,255,.08); --text: #f5f6f7; --muted: rgba(255,255,255,.68);
+    --green: #34d399; --amber: #f6b33f; --red: #f5615c;
+    --pill-bg: rgba(255,255,255,.08); --input-bg: #0b0c0e;
+    --ring-empty: rgba(255,255,255,.15);
+    /* Liquid-glass card surface: a translucent gradient + blur over the blurred accent
+       blobs behind it -- but tinted DARK, not white. A white wash this thin let whatever
+       blob color/value was behind a given letter bleed straight through, so text contrast
+       swung all over the card instead of staying reliably readable. */
+    --glass-1: rgba(20,21,26,.74); --glass-2: rgba(13,14,17,.55);
+    --glass-border: rgba(255,255,255,.14);
+    --glass-shadow: 0 30px 70px -24px rgba(0,0,0,.6), 0 4px 14px rgba(0,0,0,.3),
+      inset 0 1px 0 rgba(255,255,255,.08);
+    --chip-bg: rgba(255,255,255,.16);
+    --text-shadow: 0 1px 3px rgba(0,0,0,.5);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f2f3f5; --surface: #ffffff; --hair: rgba(0,0,0,.08);
+      --track: rgba(0,0,0,.08); --text: #14161a; --muted: rgba(0,0,0,.62);
+      --green: #059669; --amber: #b45309; --red: #dc2626;
+      --pill-bg: rgba(0,0,0,.06); --input-bg: #f0f1f3;
+      --ring-empty: rgba(0,0,0,.15);
+      --glass-1: rgba(255,255,255,.72); --glass-2: rgba(255,255,255,.46);
+      --glass-border: rgba(255,255,255,.7);
+      --glass-shadow: 0 30px 70px -24px rgba(20,20,35,.28), 0 4px 14px rgba(20,20,35,.08),
+        inset 0 1px 0 rgba(255,255,255,.7);
+      --chip-bg: rgba(255,255,255,.75);
+      --text-shadow: 0 1px 2px rgba(255,255,255,.6);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px; position: relative; overflow: hidden;
+  }
+  /* Soft blurred accent blobs the glass card sits above -- this is what the card's
+     backdrop-filter actually blurs/tints, giving it something to look "through". */
+  .bg-blob {
+    position: fixed; z-index: 0; border-radius: 50%; filter: blur(80px); pointer-events: none;
+  }
+  .bg-blob.b1 { width: 420px; height: 420px; top: -140px; left: -120px; background: #D97757; opacity: .4; }
+  .bg-blob.b2 { width: 460px; height: 460px; bottom: -160px; right: -110px; background: #1BC79C; opacity: .35; }
+  .bg-blob.b3 { width: 380px; height: 380px; top: 25%; right: 0; background: #9A7CF7; opacity: .32; }
+  /* IMPORTANT: never put clamp()/min()/max() inside `padding`, `margin`, or `gap` here.
+     Verified against a real engine: a box with `padding: clamp(...)` mis-resolves its own
+     width to a content-fit size instead of filling/stretching normally -- this is what made
+     the whole card sit tiny and cramped even in a full-size browser window. clamp() on
+     `width`/`height`/`font-size`/`border-radius` is fine (verified) and used below for the
+     continuous in-between scaling; SPACING switches at one clean breakpoint instead. */
+  .card {
+    /* NOT width:100% -- verified (via CDP) that percentage width here mis-resolves through
+       the nested flex/grid descendants (rows/cells/header-grid), collapsing to a tiny
+       content-fit size instead of filling the viewport. calc()+vw is a definite length, not
+       a percentage needing containing-block resolution, and is unaffected. */
+    width: min(900px, calc(100vw - 32px));
+    position: relative; z-index: 1;
+    background: linear-gradient(165deg, var(--glass-1), var(--glass-2));
+    backdrop-filter: blur(34px) saturate(190%);
+    -webkit-backdrop-filter: blur(34px) saturate(190%);
+    border: 1px solid var(--glass-border);
+    border-radius: clamp(16px, 3.4vw, 30px);
+    padding: 30px 34px;
+    box-shadow: var(--glass-shadow);
+    /* text-shadow inherits to every label/number in the card -- a small fixed anchor
+       so text keeps a consistent edge no matter which blurred blob color happens to
+       be sitting behind it. */
+    text-shadow: var(--text-shadow);
+  }
+  .header {
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    margin-bottom: 20px; gap: 8px;
+  }
+  .tag {
+    font-size: clamp(9px, 2.4vw, 14px); font-weight: 700; letter-spacing: .06em;
+    color: var(--muted); white-space: nowrap;
+  }
+  .updated {
+    font-size: clamp(9px, 2.4vw, 15px); color: var(--muted); cursor: pointer;
+    justify-self: end; white-space: nowrap;
+  }
+  .updated:hover { color: var(--text); }
+  /* Page toggle pill -- same idea as the Android widget's header pill: tap to flip
+     between the 3-card page and the hidden DeepSeek page. Grid centers it exactly,
+     independent of the (unequal-width) tag/timestamp flanks on either side. */
+  .pager {
+    justify-self: center; display: flex; align-items: center; gap: 6px;
+    background: var(--pill-bg); border-radius: 999px;
+    padding: 7px 18px;
+    cursor: pointer;
+  }
+  .pager .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .pager .dot.active { background: var(--text); }
+  .row { display: flex; gap: 12px; }
+  /* Each provider gets its own tinted glass tile (--tilebg/--tileborder, set inline per
+     cell from that provider's brand color) instead of a hairline divider -- reads as
+     three distinct "bento" cards rather than one flat strip. */
+  .cell {
+    flex: 1 1 0; min-width: 0; text-align: center;
+    padding: 18px 14px 14px; position: relative;
+    background: var(--tilebg); border: 1px solid var(--tileborder);
+    border-radius: clamp(14px, 2.6vw, 22px);
+  }
+  .plabel {
+    font-size: clamp(9px, 2vw, 11px); font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; color: var(--muted); margin-bottom: 14px;
+  }
+  .chip {
+    width: clamp(20px, 6.5vw, 44px); height: clamp(20px, 6.5vw, 44px); border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; margin: 0 auto 8px;
+    background: var(--chip-bg);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.5), 0 1px 3px rgba(0,0,0,.08);
+  }
+  .chip svg { width: 55%; height: 55%; }
+  /* Per-cell --ringglow tints the whole ring in that provider's (or, if critical, red's)
+     color so the severity/identity signal reads before you even look at the number. */
+  .ring-wrap {
+    position: relative; width: clamp(46px, 22vw, 132px); height: clamp(46px, 22vw, 132px); margin: 0 auto;
+    filter: drop-shadow(0 6px 14px var(--ringglow));
+  }
+  .ring-wrap svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring-mid { position: absolute; inset: 0; display: flex; flex-direction: column;
+              align-items: center; justify-content: center; }
+  .pct { font-size: clamp(13px, 6vw, 34px); font-weight: 700; line-height: 1; }
+  .pct span { font-size: clamp(7px, 2.6vw, 15px); font-weight: 700; }
+  .sub { font-size: clamp(6.5px, 2vw, 12px); font-weight: 700; color: var(--muted); letter-spacing: .04em; margin-top: 4px; }
+  .reset { font-size: clamp(6.5px, 2vw, 12px); font-weight: 700; color: var(--text); margin-top: 2px; }
+  .balance-num { font-size: clamp(15px, 6vw, 30px); font-weight: 700; margin-top: 40px; }
+  .balance-sub { font-size: clamp(6.5px, 2vw, 12px); font-weight: 700; color: var(--muted); letter-spacing: .04em; margin-top: 5px; }
+  .weekly { margin-top: 20px; }
+  .weekly-row { display: flex; align-items: baseline; justify-content: space-between; font-size: clamp(6.5px, 2.4vw, 14px); gap: 4px; }
+  .weekly-row .label { color: var(--muted); font-weight: 700; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .weekly-row .label b { color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .weekly-row .val { font-weight: 700; flex: none; }
+  .bar { height: clamp(4px, 1.4vw, 7px); border-radius: 4px; background: var(--track); margin-top: 5px; overflow: visible; }
+  .bar > div { height: 100%; background: var(--green); border-radius: 4px;
+    box-shadow: 0 0 6px var(--barglow, transparent); }
+  /* Per-model (Fable) weekly sub-row: one shared "WEEKLY · Nd" header above, then a
+     tiny captioned micro-bar per window (ALL / FABLE) so both limits stay visible
+     without doubling the header row. Only rendered when the bridge supplies
+     weekly_model; providers without a per-model cap keep the single bar above. */
+  .gbar-row { display: flex; align-items: center; gap: 4px; margin-top: 5px; }
+  .gbar-row .cap { flex: none; width: clamp(30px, 6.5vw, 34px); text-align: left;
+    font-size: clamp(6px, 1.7vw, 9.5px); font-weight: 700; letter-spacing: .05em;
+    color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gbar-row .bar { flex: 1 1 0; margin-top: 0; }
+  .gbar-row .v { flex: none; font-size: clamp(6.5px, 2.2vw, 12.5px); font-weight: 700;
+    width: clamp(16px, 5vw, 26px); text-align: right; }
+  /* Droid Core fallback: shown on the Droid tile only once Standard Usage is
+     exhausted (see isDroidCoreActive()) -- a small pill next to the plabel plus a
+     muted note under the weekly bar naming the Standard window and its reset ETA,
+     so it's obvious at a glance which pool is active and when Standard returns. */
+  .corepill { display: inline-block; font-size: clamp(7px, 1.6vw, 8.5px); font-weight: 800;
+    letter-spacing: .06em; padding: 2px 6px; border-radius: 999px;
+    background: #9A7CF7; color: #fff; text-shadow: none; vertical-align: 1px; }
+  .stdnote { margin-top: 8px; font-size: clamp(6.5px, 1.9vw, 10.5px); font-weight: 700;
+    color: var(--muted); letter-spacing: .04em; }
+  .stdnote b { color: var(--red); font-weight: 800; }
+
+  /* Mid-window profile: fonts keep shrinking continuously via vw-based clamp(), but without
+     this step the fixed "large" spacing below survives all the way down to 480px -- there's
+     a real gap (roughly 480-630px) where the padding hasn't shrunk yet but the clamp()'d font
+     already has, so .weekly-row .label runs out of room and its ellipsis kicks in ("WEEKLY"
+     becomes "WEEKL…"). This is a halfway point between the default and the <=480px profile
+     below (which, being later in the file, still wins at <=480px). */
+  @media (max-width: 640px) {
+    html, body { padding: 10px; }
+    .card { width: min(900px, calc(100vw - 20px)); padding: 18px 20px; }
+    .header { margin-bottom: 12px; gap: 6px; }
+    .pager { padding: 5px 13px; }
+    .row { gap: 8px; }
+    .cell { padding: 12px 8px 10px; }
+    .plabel { margin-bottom: 8px; }
+    .chip { margin: 0 auto 6px; }
+    .balance-num { margin-top: 16px; }
+    .weekly { margin-top: 12px; }
+    .footer { margin-top: 14px; }
+  }
+
+  /* Small-window ("Mac widget") profile: spacing shrinks at one clean breakpoint instead of
+     a buggy clamp(). Sizes/fonts above keep scaling continuously via their own vw-based clamp(). */
+  @media (max-width: 480px) {
+    html, body { padding: 6px; }
+    .card { width: min(900px, calc(100vw - 12px)); padding: 10px 12px; }
+    .header { margin-bottom: 6px; gap: 4px; }
+    .pager { padding: 3px 9px; }
+    .row { gap: 4px; }
+    .cell { padding: 8px 2px 8px; }
+    .plabel { margin-bottom: 3px; }
+    .chip { margin: 0 auto 4px; }
+    .balance-num { margin-top: 8px; }
+    .weekly { margin-top: 6px; }
+    .footer { margin-top: 8px; }
+  }
+
+  /* Short-window ("browser shrunk vertically") profile: every size above scales off
+     vw only, so a wide-but-short window (e.g. ~500x250) keeps full-size rings/chips
+     and margins -- the card overflows top+bottom and gets symmetrically clipped by
+     body's overflow:hidden + centering. Mirrors the width breakpoints above but keys
+     off viewport height instead, so it layers on top of whichever width profile is
+     also active. Priority at this height is the RING -- it's the one thing that must
+     still read clearly, so the provider name is dropped entirely and every other
+     label/bar shrinks hard to buy it room. */
+  @media (max-height: 360px) {
+    html, body { padding: 4px; }
+    .card { padding: 8px 14px; }
+    .header { margin-bottom: 3px; }
+    .row { gap: 5px; }
+    .cell { padding: 4px 4px 3px; }
+    .plabel { display: none; }
+    .chip { width: clamp(14px, 4vw, 18px); height: clamp(14px, 4vw, 18px); margin: 0 auto 2px; }
+    .ring-wrap { width: clamp(60px, 22.5vw, 108px); height: clamp(60px, 22.5vw, 108px); }
+    .pct { font-size: clamp(13px, 6vw, 24px); }
+    .pct span { font-size: clamp(6px, 2vw, 10px); }
+    .sub { font-size: clamp(5.5px, 1.6vw, 8px); margin-top: 0; }
+    .reset { font-size: clamp(5.5px, 1.6vw, 8px); margin-top: 0; }
+    .balance-num { margin-top: 4px; }
+    .weekly { margin-top: 3px; }
+    .weekly-row { font-size: clamp(5.5px, 1.8vw, 8.5px); }
+    .bar { height: clamp(2.5px, 0.8vw, 4px); margin-top: 2px; }
+    .gbar-row { gap: 3px; margin-top: 2px; }
+    .gbar-row .cap { width: clamp(18px, 5vw, 26px); font-size: clamp(5px, 1.3vw, 7px); }
+    .gbar-row .v { width: clamp(12px, 3.6vw, 18px); font-size: clamp(5px, 1.6vw, 8px); }
+    /* Dropped entirely (not just shrunk) -- reclaiming its margin+line lets the ring
+       grow instead. Reconfigure is still reachable via the "Updated" timestamp tap
+       in the header, so no functionality is lost. */
+    .footer { display: none; }
+  }
+
+  #setup { max-width: 420px; margin: 0 auto; }
+  #setup h1 { font-size: 18px; margin: 0 0 6px; }
+  #setup p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  #setup label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px; }
+  #setup input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--hair);
+    background: var(--input-bg); color: var(--text); font-size: 13px;
+  }
+  #setup button {
+    margin-top: 18px; width: 100%; padding: 11px; border-radius: 10px; border: none;
+    background: var(--green); color: #06231a; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  #setup .err { color: var(--red); font-size: 12px; margin-top: 10px; min-height: 16px; }
+  .gear { cursor: pointer; color: var(--muted); font-size: clamp(10px, 2.2vw, 13px); }
+  .gear:hover { color: var(--text); }
+  .footer { text-align: center; margin-top: 22px; font-size: clamp(9px, 2vw, 12px); color: var(--muted); }
+</style>
+</head>
+<body>
+
+<div class="bg-blob b1" aria-hidden="true"></div>
+<div class="bg-blob b2" aria-hidden="true"></div>
+<div class="bg-blob b3" aria-hidden="true"></div>
+
+<div class="card" id="setupCard" style="display:none">
+  <div id="setup">
+    <h1>VibeGauge — Setup</h1>
+    <p>Enter your bridge URL and bearer token. Both are stored only in this browser's
+       <code>localStorage</code> — never written into this file, never sent anywhere but your bridge.</p>
+    <label>Bridge URL</label>
+    <input id="urlInput" placeholder="https://your-tunnel.trycloudflare.com" autocomplete="off" />
+    <label>Bearer token</label>
+    <input id="tokenInput" type="password" placeholder="token" autocomplete="off" />
+    <button id="saveBtn">Save &amp; Connect</button>
+    <div class="err" id="setupErr"></div>
+  </div>
+</div>
+
+<div class="card" id="mainCard" style="display:none">
+  <div class="header">
+    <div class="tag">AI USAGE</div>
+    <div class="pager" id="pager" title="Click to switch page"></div>
+    <div class="updated" id="updated" title="Click to reconfigure">Updated —</div>
+  </div>
+  <div class="row" id="cardsRow"></div>
+  <div class="footer">
+    <span class="gear" id="gear">⚙ reconfigure</span>
+  </div>
+</div>
+
+<script>
+const ORDER = [
+  { key: "claude",   label: "Claude",   color: "#D97757" },
+  { key: "codex",    label: "Codex",    color: "#1BC79C" },
+  { key: "droid",    label: "Droid",    color: "#9A7CF7" },
+  { key: "deepseek", label: "DeepSeek", color: "#7C93FF" },
+];
+
+const LS_URL = "aiUsageGauge.bridgeUrl";
+const LS_TOKEN = "aiUsageGauge.bridgeToken";
+
+// Same paging model as the Android widget: it never shows all 4 cards at once either
+// (wide/medium layout always shows one 3-card page, DeepSeek lives on a second page
+// reached by tapping the header pill). Mirroring that here means the layout doesn't
+// need separate "4 cards vs 3 cards" breakpoint logic -- it's just always page 0 or 1,
+// which also happens to be exactly what stays readable down to a small window.
+const PAGES = [["claude", "codex", "droid"], ["deepseek"]];
+let currentPage = 0;
+let lastData = null;
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+// Each card is themed in its own provider color (ring, glow, weekly bar) below the 70%
+// warning threshold. At 70-90% it still switches to amber, and at >=90% to red -- the
+// original green/amber/red severity scale stays intact, just with brand color standing
+// in for the "green" (comfortably under the limit) tier.
+function brandOrCritical(meta, pct) {
+  if (pct == null) return cssVar("--ring-empty");
+  if (pct >= 90) return cssVar("--red");
+  if (pct >= 70) return cssVar("--amber");
+  return meta.color;
+}
+
+function fmtCoarse(iso) {
+  if (!iso) return "";
+  const secs = (new Date(iso).getTime() - Date.now()) / 1000;
+  if (secs <= 0) return "now";
+  const days = Math.floor(secs / 86400);
+  if (days > 0) return days + "d";
+  const hours = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (hours > 0) return hours + "h" + mins + "m";
+  return Math.floor(secs / 60) + "m";
+}
+
+function fmtShort(iso) {
+  if (!iso) return "";
+  let secs = (new Date(iso).getTime() - Date.now()) / 1000;
+  if (secs <= 0) return "now";
+  const days = Math.floor(secs / 86400); secs %= 86400;
+  const hours = Math.floor(secs / 3600); secs %= 3600;
+  const mins = Math.floor(secs / 60);
+  if (days > 0) return days + "d " + hours + "h";
+  if (hours > 0) return hours + "h " + mins + "m";
+  return mins + "m";
+}
+
+function ringSvg(pct, color) {
+  // No width/height attrs -- .ring-wrap svg { width:100%; height:100% } scales it to
+  // whatever clamp() gives .ring-wrap at the current window size.
+  const r = 42, c = 2 * Math.PI * r;
+  const frac = pct == null ? 0 : Math.min(100, pct) / 100;
+  return `
+    <svg viewBox="0 0 96 96">
+      <circle cx="48" cy="48" r="${r}" fill="none" stroke="var(--track2, var(--track))" stroke-width="8" />
+      <circle cx="48" cy="48" r="${r}" fill="none" stroke="${color}" stroke-width="8"
+        stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - frac)}" />
+    </svg>`;
+}
+
+// Inline custom props on the .cell root -- --tilebg/--tileborder/--track2 set the tile's
+// brand tint, --ringglow/--barglow feed the CSS drop-shadow/box-shadow glows. Keeping
+// them all on one element means the CSS never needs per-provider selectors.
+function tileVars(meta) {
+  return `--tilebg:${meta.color}1A;--tileborder:${meta.color}2E;--track2:${meta.color}26`;
+}
+
+// Droid Core auto-flip: once Standard Usage hits 100% on either window, the
+// bridge's own Standard Rate Limit has kicked in (per docs.factory.ai/pricing --
+// hitting any Standard window forces the fallback), so the tile should read from
+// the Core bucket instead. It flips back the moment Standard has headroom again.
+function isDroidCoreActive(p) {
+  if (!p || !p.standard) return false;
+  const five = p.standard.five_hour, wk = p.standard.weekly;
+  return (!!five && five.pct != null && five.pct >= 100) ||
+         (!!wk && wk.pct != null && wk.pct >= 100);
+}
+
+function providerCell(meta, p) {
+  if (meta.key === "deepseek") {
+    const bal = p && p.balance != null ? p.balance.toFixed(2) : "—";
+    const cur = (p && p.currency) || "";
+    const sym = cur === "CNY" || cur === "RMB" ? "¥" : cur === "USD" ? "$" : cur === "EUR" ? "€" : "";
+    return `
+      <div class="cell" style="${tileVars(meta)}">
+        <div class="chip">${providerGlyph(meta.key, meta.color)}</div>
+        <div class="plabel">${meta.label}</div>
+        <div class="balance-num" style="color:${meta.color}">${sym}${bal}</div>
+        <div class="balance-sub">CREDIT · ${cur}</div>
+      </div>`;
+  }
+  const droidCore = meta.key === "droid" && isDroidCoreActive(p);
+  // Once flipped, pull the ring/weekly numbers from the Core bucket instead of
+  // the top-level (Standard) fields -- falls back to the plain fields if the
+  // bridge predates the standard/core split, so older bridges still render.
+  const droidBucket = meta.key === "droid" ? (droidCore ? p && p.core : p && p.standard) : null;
+  const fiveWin = (droidBucket && droidBucket.five_hour) || (p && p.five_hour) || null;
+  const wkWin = (droidBucket && droidBucket.weekly) || (p && p.weekly) || null;
+  const five = fiveWin ? fiveWin.pct : null;
+  const fiveReset = fiveWin ? fmtShort(fiveWin.resets_at) : "";
+  const wk = wkWin ? wkWin.pct : null;
+  const wkReset = wkWin ? fmtCoarse(wkWin.resets_at) : "";
+  const wkModel = p && p.weekly_model ? p.weekly_model.pct : null;
+  const wkModelLabel = (p && p.weekly_model && p.weekly_model.label ? p.weekly_model.label : "MODEL").toUpperCase();
+  const color = brandOrCritical(meta, five);
+  const barColor = wk == null ? cssVar("--ring-empty") : brandOrCritical(meta, wk);
+  const modelColor = wkModel == null ? cssVar("--ring-empty") : brandOrCritical(meta, wkModel);
+  // Only hex brand/red colors take a trailing alpha suffix for the glow -- the
+  // "no data" case (--ring-empty, already a translucent rgba()) just gets no glow.
+  const glow = five == null ? "transparent" : color + "55";
+  const barGlow = wk == null ? "transparent" : barColor + "55";
+  // Providers with a per-model weekly cap (currently only Claude, via a "weekly_scoped"
+  // limit -- e.g. Fable) get one shared "WEEKLY · reset" header and two tiny captioned
+  // micro-bars (ALL / <model>) instead of doubling the header row; everyone else keeps
+  // today's single bar.
+  const weeklyBlock = wkModel == null
+    ? `<div class="weekly">
+        <div class="weekly-row">
+          <span class="label">WEEKLY${wkReset ? ` <b>· ${wkReset}</b>` : ""}</span>
+          <span class="val">${wk == null ? "—" : wk + "%"}</span>
+        </div>
+        <div class="bar"><div style="width:${wk || 0}%;background:${barColor}"></div></div>
+      </div>`
+    : `<div class="weekly">
+        <div class="weekly-row"><span class="label">WEEKLY${wkReset ? ` <b>· ${wkReset}</b>` : ""}</span></div>
+        <div class="gbar-row">
+          <span class="cap">ALL</span>
+          <div class="bar"><div style="width:${wk || 0}%;background:${barColor};box-shadow:0 0 6px ${wk == null ? "transparent" : barColor + "55"}"></div></div>
+          <span class="v">${wk == null ? "—" : wk + "%"}</span>
+        </div>
+        <div class="gbar-row">
+          <span class="cap">${wkModelLabel}</span>
+          <div class="bar"><div style="width:${wkModel}%;background:${modelColor};box-shadow:0 0 6px ${modelColor}55"></div></div>
+          <span class="v">${wkModel}%</span>
+        </div>
+      </div>`;
+  // While on Core, a muted note under the weekly bar names whichever Standard
+  // window tripped the fallback (5-hour takes priority since it's the one that
+  // resets soonest) and its reset ETA, so it's clear when to switch back.
+  const stdWin = droidCore
+    ? (p.standard.five_hour && p.standard.five_hour.pct >= 100 ? p.standard.five_hour : p.standard.weekly)
+    : null;
+  const stdNote = stdWin
+    ? `<div class="stdnote"><b>STD ${Math.round(stdWin.pct)}%</b>${
+        fmtShort(stdWin.resets_at) ? ` · back in ${fmtShort(stdWin.resets_at)}` : ""}</div>`
+    : "";
+  return `
+    <div class="cell" style="${tileVars(meta)};--ringglow:${glow};--barglow:${barGlow}">
+      <div class="chip">${providerGlyph(meta.key, meta.color, droidCore)}</div>
+      <div class="plabel">${meta.label}${droidCore ? ' <span class="corepill">CORE</span>' : ''}</div>
+      <div class="ring-wrap">
+        ${ringSvg(five, color)}
+        <div class="ring-mid">
+          <div class="pct" style="color:${five == null ? 'var(--muted)' : color}">${five == null ? '—' : five}${five == null ? '' : '<span>%</span>'}</div>
+          <div class="sub">5-HOUR</div>
+          ${fiveReset ? `<div class="reset">${fiveReset}</div>` : ""}
+        </div>
+      </div>
+      ${weeklyBlock}
+      ${stdNote}
+    </div>`;
+}
+
+// Exact path data lifted from the Android app's own vector drawables
+// (android/app/src/main/res/drawable/ic_provider_*.xml) so the icons match pixel-for-pixel.
+function providerGlyph(key, color, droidCore) {
+  // Droid Core swaps the solid glyph for a hollow/outline variant of the same
+  // robot -- same silhouette, so it's instantly recognizable as "still Droid",
+  // but visually distinct enough at a glance to flag the fallback mode.
+  if (key === "droid" && droidCore) {
+    return `<svg viewBox="0 0 24 24">
+      <circle cx="12" cy="3.1" r="1.2" fill="none" stroke="#9A7CF7" stroke-width="1.4"/>
+      <path d="M12 4.5v2" stroke="#9A7CF7" stroke-width="1.6"/>
+      <rect x="4.7" y="7.2" width="14.6" height="11.1" rx="2.6" fill="none" stroke="#9A7CF7" stroke-width="1.6"/>
+      <circle cx="9.4" cy="12.75" r="1.35" fill="#9A7CF7"/>
+      <circle cx="14.6" cy="12.75" r="1.35" fill="#9A7CF7"/>
+    </svg>`;
+  }
+  const glyphs = {
+    claude: `<svg viewBox="0 0 24 24"><path fill="#D97757" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg>`,
+    codex: `<svg viewBox="0 0 24 24"><path fill="#1BC79C" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></svg>`,
+    droid: `<svg viewBox="0 0 24 24"><path fill="#9A7CF7" d="M12,1.6A1.5,1.5 0,1 0,12 4.6A1.5,1.5 0,1 0,12 1.6z"/><path fill="#9A7CF7" d="M11,4h2v3h-2z"/><path fill="#9A7CF7" d="M7,6.5h10a3,3 0,0 1,3 3v6.5a3,3 0,0 1,-3 3H7a3,3 0,0 1,-3,-3V9.5a3,3 0,0 1,3,-3z"/><path fill="#FFFFFF" d="M9.4,11.4A1.35,1.35 0,1 0,9.4 14.1A1.35,1.35 0,1 0,9.4 11.4z"/><path fill="#FFFFFF" d="M14.6,11.4A1.35,1.35 0,1 0,14.6 14.1A1.35,1.35 0,1 0,14.6 11.4z"/></svg>`,
+    deepseek: `<svg viewBox="0 0 24 24"><path fill="#7C93FF" d="M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45"/></svg>`,
+  };
+  return glyphs[key] || "";
+}
+
+function bridgeConfig() {
+  const url = localStorage.getItem(LS_URL);
+  const token = localStorage.getItem(LS_TOKEN);
+  return url && token ? { url: url.replace(/\/$/, ""), token } : null;
+}
+
+function showSetup(err) {
+  document.getElementById("setupCard").style.display = "block";
+  document.getElementById("mainCard").style.display = "none";
+  document.getElementById("setupErr").textContent = err || "";
+  const cfg = bridgeConfig();
+  if (cfg) {
+    document.getElementById("urlInput").value = cfg.url;
+    document.getElementById("tokenInput").value = cfg.token;
+  }
+}
+
+function showMain() {
+  document.getElementById("setupCard").style.display = "none";
+  document.getElementById("mainCard").style.display = "block";
+}
+
+async function refresh() {
+  const cfg = bridgeConfig();
+  if (!cfg) return showSetup();
+  try {
+    const res = await fetch(cfg.url + "/usage", {
+      headers: { Authorization: "Bearer " + cfg.token },
+    });
+    if (res.status === 401) return showSetup("Bridge rejected the token (401) — check it and re-save.");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    showMain();
+    render(data);
+  } catch (e) {
+    showSetup("Couldn't reach the bridge: " + e.message + ". Check the URL and your connection.");
+  }
+}
+
+// Called after a real bridge fetch: stores the data, paints the current page, and
+// stamps the timestamp. Page toggling (renderCards) reuses lastData without refetching
+// and deliberately does NOT touch the timestamp -- switching pages isn't a data refresh.
+function render(data) {
+  lastData = data;
+  renderCards();
+  const now = new Date();
+  document.getElementById("updated").textContent =
+    "Updated " + now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function renderCards() {
+  if (!lastData) return;
+  const keys = PAGES[currentPage];
+  document.getElementById("cardsRow").innerHTML =
+    keys.map(key => providerCell(ORDER.find(m => m.key === key), lastData[key])).join("");
+  document.getElementById("pager").innerHTML =
+    PAGES.map((_, i) => `<span class="dot${i === currentPage ? " active" : ""}"></span>`).join("");
+}
+
+document.getElementById("saveBtn").addEventListener("click", () => {
+  const url = document.getElementById("urlInput").value.trim();
+  const token = document.getElementById("tokenInput").value.trim();
+  if (!url || !token) {
+    document.getElementById("setupErr").textContent = "Both fields are required.";
+    return;
+  }
+  localStorage.setItem(LS_URL, url);
+  localStorage.setItem(LS_TOKEN, token);
+  refresh();
+});
+
+// () => showSetup() -- NOT addEventListener("click", showSetup): the listener would
+// otherwise get the click's PointerEvent passed in as `err` and render "[object PointerEvent]".
+document.getElementById("gear")?.addEventListener("click", () => showSetup());
+document.getElementById("updated").addEventListener("click", () => showSetup());
+
+// Delegated to the parent (not the inner <span> dots, which get replaced every render).
+document.getElementById("pager").addEventListener("click", () => {
+  currentPage = (currentPage + 1) % PAGES.length;
+  renderCards();
+});
+
+refresh();
+setInterval(refresh, 60000); // poll every 60s, same spirit as the widget's periodic refresh
+</script>
+</body>
+</html>

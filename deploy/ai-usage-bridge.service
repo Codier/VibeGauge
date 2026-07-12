@@ -1,0 +1,19 @@
+[Unit]
+Description=AI Usage Gauge bridge (Claude/Codex/DeepSeek /usage)
+After=network-online.target
+Wants=network-online.target
+
+# Edit User, HOME, and the ExecStart path to match your install.
+[Service]
+User=YOUR_USER
+Environment=HOME=/home/YOUR_USER
+# Optional overrides (see README "Configuration reference"):
+# Environment=LIMITS_BRIDGE_PORT=8787
+# Environment=USAGE_STATE_DIR=/home/YOUR_USER/.ai-usage-gauge
+# Environment=DEEPSEEK_API_KEY=sk-...
+ExecStart=/usr/bin/python3 /opt/ai-usage-gauge/bridge/bridge.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

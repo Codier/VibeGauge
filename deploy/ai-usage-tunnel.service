@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Usage Gauge cloudflared quick tunnel -> localhost:8787
+After=network-online.target ai-usage-bridge.service
+Wants=network-online.target
+Requires=ai-usage-bridge.service
+
+# Quick tunnel: free, no domain, but the *.trycloudflare.com URL changes on
+# every restart. For a stable URL, use a Cloudflare *named* tunnel (needs a
+# domain) and replace this ExecStart with `cloudflared tunnel run <name>`.
+[Service]
+User=YOUR_USER
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --url http://localhost:8787
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

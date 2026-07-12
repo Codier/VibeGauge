@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Light mode counterpart of card_surface.xml; see its comment re opacity raised above
+     the web version's for legibility over an arbitrary wallpaper. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="28dp" />
+    <gradient android:angle="270" android:startColor="#D8FFFFFF" android:endColor="#B0FFFFFF" />
+    <stroke android:width="1dp" android:color="#B3FFFFFF" />
+</shape>

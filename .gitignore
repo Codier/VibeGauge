@@ -1,0 +1,19 @@
+# Secrets never live in-repo (the bridge reads them from its state dir)
+*.key
+*.pem
+*.token
+.env
+state/
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# Android / Gradle (for later)
+.gradle/
+build/
+local.properties
+*.apk
+*.keystore
+.idea/
+*.iml
