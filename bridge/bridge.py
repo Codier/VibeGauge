@@ -153,6 +153,56 @@ def _codex_refresh_if_needed(auth):
     return auth["tokens"]["access_token"]
 
 
+def parse_codex_limits(headers):
+    """Normalize Codex quota headers by their reported duration.
+
+    OpenAI historically used a five-hour primary window and weekly secondary
+    window. With the temporary five-hour-limit removal, the active 10,080-minute
+    weekly window is instead returned as primary, so header position is not a
+    stable semantic contract.
+    """
+    def num(key):
+        value = headers.get(key)
+        return round(float(value)) if value not in (None, "") else None
+
+    def reset_iso(key):
+        value = headers.get(key)
+        if not value:
+            return None
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(float(value))))
+
+    def window(name):
+        return {
+            "pct": num(f"x-codex-{name}-used-percent"),
+            "resets_at": reset_iso(f"x-codex-{name}-reset-at"),
+            "window_minutes": num(f"x-codex-{name}-window-minutes"),
+        }
+
+    empty = {"pct": None, "resets_at": None, "window_minutes": None}
+    five_hour, weekly = empty.copy(), empty.copy()
+    unmatched = []
+    for candidate in (window("primary"), window("secondary")):
+        minutes = candidate["window_minutes"]
+        if candidate["pct"] is None or minutes is None or minutes <= 0:
+            continue
+        if minutes <= 12 * 60:
+            five_hour = candidate
+        elif minutes >= 24 * 60:
+            weekly = candidate
+        else:
+            unmatched.append(candidate)
+
+    # Preserve the previous primary/secondary interpretation for an unexpected
+    # future duration rather than silently dropping an active quota window.
+    for candidate in unmatched:
+        if five_hour["pct"] is None:
+            five_hour = candidate
+        elif weekly["pct"] is None:
+            weekly = candidate
+
+    return {"five_hour": five_hour, "weekly": weekly}
+
+
 def fetch_codex():
     with open(CODEX_AUTH) as f:
         auth = json.load(f)
@@ -174,25 +224,9 @@ def fetch_codex():
         h = {k.lower(): v for k, v in r.headers.items()}
         r.read(64)  # abort generation immediately; we only wanted the headers
 
-    def num(k):
-        v = h.get(k)
-        return round(float(v)) if v not in (None, "") else None
-
-    def reset_iso(k):
-        v = h.get(k)
-        if not v:
-            return None
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(float(v))))
-
-    return {
-        "five_hour": {"pct": num("x-codex-primary-used-percent"),
-                      "resets_at": reset_iso("x-codex-primary-reset-at"),
-                      "window_minutes": num("x-codex-primary-window-minutes")},
-        "weekly": {"pct": num("x-codex-secondary-used-percent"),
-                   "resets_at": reset_iso("x-codex-secondary-reset-at"),
-                   "window_minutes": num("x-codex-secondary-window-minutes")},
-        "plan": h.get("x-codex-plan-type"),
-    }
+    limits = parse_codex_limits(h)
+    limits["plan"] = h.get("x-codex-plan-type")
+    return limits
 
 
 # ---------------------------------------------------------------- DeepSeek
