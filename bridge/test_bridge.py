@@ -47,5 +47,21 @@ class CodexLimitHeaderTests(unittest.TestCase):
         self.assertEqual(10080, limits["weekly"]["window_minutes"])
 
 
+class FactoryWindowTests(unittest.TestCase):
+    def test_expired_five_hour_window_resets_to_zero_without_countdown(self):
+        stale_window = {
+            "usedPercent": 57,
+            "windowEnd": "2026-07-13T06:47:07.664Z",
+            "secondsRemaining": None,
+        }
+
+        normalized = bridge.normalize_factory_window(
+            stale_window, now_epoch=1783940606
+        )
+
+        self.assertEqual(0, normalized["pct"])
+        self.assertIsNone(normalized["resets_at"])
+
+
 if __name__ == "__main__":
     unittest.main()

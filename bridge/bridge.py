@@ -12,6 +12,7 @@ Each provider is isolated: if one source fails, its key is null and the rest
 still return. Upstream results cached ~60s so redraws don't hammer providers.
 """
 import json, os, time, threading, base64, hmac
+from datetime import datetime
 import urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -248,6 +249,24 @@ def fetch_deepseek():
 
 
 # ---------------------------------------------------------------- Factory (Droid)
+def normalize_factory_window(window, now_epoch=None):
+    """Clear an expired Factory window instead of forwarding stale quota data."""
+    window = window or {}
+    pct = window.get("usedPercent")
+    reset_at = window.get("windowEnd")
+    if reset_at:
+        try:
+            reset_epoch = datetime.fromisoformat(reset_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            reset_epoch = None
+        if reset_epoch is not None and reset_epoch <= (now_epoch or time.time()):
+            return {"pct": 0, "resets_at": None}
+    return {
+        "pct": int(round(pct)) if pct is not None else None,
+        "resets_at": reset_at,
+    }
+
+
 def fetch_factory():
     key = FACTORY_KEY_ENV or _read_token_file(FACTORY_KEY_FILE)
     st, _, raw = _http("GET", "https://api.factory.ai/api/billing/limits",
@@ -257,12 +276,7 @@ def fetch_factory():
     limits = d.get("limits") or {}
 
     def win(w):
-        w = w or {}
-        pct = w.get("usedPercent")
-        return {
-            "pct": int(round(pct)) if pct is not None else None,
-            "resets_at": w.get("windowEnd"),  # ISO-8601 or null when no active window
-        }
+        return normalize_factory_window(w)
 
     def tier_block(name):
         t = limits.get(name) or {}
